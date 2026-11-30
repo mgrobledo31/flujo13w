@@ -16,6 +16,23 @@ pasadas a Python, para que la futura app web calcule lo mismo que el Excel.
   cumplimiento.
 - `motor/carga_excel.py` lee los insumos desde el libro actual.
 
+## App web (primera versión)
+
+```
+pip install -r requirements.txt
+streamlit run app.py
+```
+
+Se abre en el navegador. En la barra izquierda subes el libro del modelo y,
+si quieres, los reportes del ERP de cuentas por pagar y cartera por separado
+(mismo formato que las hojas OUTFLOWS e INFLOWS; si las columnas no coinciden,
+el archivo se rechaza y se dice qué columna está mal). Muestra el 13W, la
+gráfica de saldo contra caja mínima, los movimientos con filtros, una pestaña
+de revisión y la descarga del reporte en Excel.
+
+En la web, Real y Variación quedan en blanco (·) en las semanas que todavía no
+tienen reales; el Excel ahí muestra ceros.
+
 ## Cómo comprobar que da lo mismo que el Excel
 
 ```

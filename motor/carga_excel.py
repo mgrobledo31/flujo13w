@@ -57,8 +57,35 @@ def parametros(wb) -> Parametros:
     )
 
 
+# Encabezados que el modelo espera en cada columna (fila 1). Si el reporte del
+# ERP cambia de orden, la carga se rechaza en lugar de calcular mal.
+COLUMNAS_OUTFLOWS = {
+    "B": "Proveedor", "L": "Presupuesto", "M": "Categoria", "AQ": "Fecha Doc.", "AS": "Serie Doc.",
+    "AT": "No. Doc", "AU": "Descripción Doc.", "AV": "Cliente/PO Venta", "DY": "Días Cred Factura",
+    "DZ": "Fecha Venc.", "EK": "Categ. 13W", "ER": "Proyeccion Pago US$", "ES": "Fecha Pago",
+}
+COLUMNAS_INFLOWS = {
+    "B": "Nombre", "C": "Fecha registro", "D": "Tipo documento", "E": "No. Documento", "F": "Número DTE",
+    "G": "Descripción", "H": "Moneda", "I": "Importe", "J": "Días crédito", "K": "Fecha vencimiento",
+    "L": "Días vencidos",
+}
+
+
+def validar_encabezados(ws, esperadas: dict[str, str]) -> list[str]:
+    """Lista de problemas de columnas (vacía si el archivo tiene el formato esperado)."""
+    errores = []
+    for letra, nombre in esperadas.items():
+        real = ws.cell(1, col(letra)).value
+        if str(real or "").strip().casefold() != nombre.casefold():
+            errores.append(f"Columna {letra}: se esperaba '{nombre}' y viene '{real or '(vacía)'}'")
+    return errores
+
+
 def outflows(wb) -> list[FilaOutflow]:
-    ws = wb["OUTFLOWS"]
+    return outflows_de_hoja(wb["OUTFLOWS"])
+
+
+def outflows_de_hoja(ws) -> list[FilaOutflow]:
     # N_OUT = COUNTA(OUTFLOWS!B2:B5000); el Excel toma las filas 2..N_OUT+1 en orden
     n_out = sum(1 for r in range(2, 5001) if not vacio(ws.cell(r, 2).value))
     g = lambda r, c: ws.cell(r, col(c)).value  # noqa: E731
@@ -71,7 +98,10 @@ def outflows(wb) -> list[FilaOutflow]:
 
 
 def inflows(wb) -> list[FilaInflow]:
-    ws = wb[HOJA_IN]
+    return inflows_de_hoja(wb[HOJA_IN])
+
+
+def inflows_de_hoja(ws) -> list[FilaInflow]:
     g = lambda r, c: ws.cell(r, col(c)).value  # noqa: E731
     return [FilaInflow(
         fila=r, cliente=g(r, "B"), fecha_registro=g(r, "C"), tipo_doc=g(r, "D"), no_doc=g(r, "E"),
