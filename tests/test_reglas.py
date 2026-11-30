@@ -12,6 +12,7 @@ from motor.reporte13w import calcular
 ANCLA = dt.date(2026, 11, 16)
 COBROS = "Cobros clientes (Fc emitidas)"
 SERV = "Proveedores de servicios"
+ANTICIPOS = "Antic/Fact. clientes"
 
 
 def d(n):
@@ -55,14 +56,32 @@ def test_cobro_menor_se_arrastra_a_la_semana_siguiente():
     assert sum(r.proyectado[COBROS]) - sum(r.arrastre[COBROS]) == 10.0
 
 
-def test_cobro_mayor_tambien_genera_variacion_negativa():
-    # Regla actual del Excel: el arrastre es Proyectado − Real, aunque sea negativo.
+def test_cobro_mayor_regla_excel_arrastra_variacion_negativa():
+    # Regla del libro actual: el arrastre es Proyectado − Real, aunque sea negativo.
     ins = insumos(
         inflows=[factura(2, "Cliente A", "F-1", 10_000, d(2))],
         seg=[FilaSeguimiento(1, "Inflows", "Cliente A", "F-1", monto_real=12_000, fecha_real=d(3))],
     )
+    ins.parametros.regla_cobro_mayor = "excel"
     r = calcular(ins)
     assert r.arrastre[COBROS][1] == -2.0
+
+
+def test_cobro_mayor_regla_anticipo():
+    # Regla de Tesorería: lo cobrado de más queda como Antic/Fact. clientes y no
+    # se descuenta de la semana siguiente.
+    ins = insumos(
+        inflows=[factura(2, "Cliente A", "F-1", 10_000, d(2)),
+                 factura(3, "Cliente B", "F-2", 5_000, d(9))],
+        seg=[FilaSeguimiento(1, "Inflows", "Cliente A", "F-1", monto_real=12_000, fecha_real=d(3))],
+    )
+    r = calcular(ins)
+    assert r.real[COBROS][0] == 10.0
+    assert r.real[ANTICIPOS][0] == 2.0
+    assert r.totales["real"]["TOTAL INFLOWS"][0] == 12.0          # el efectivo total no cambia
+    assert r.arrastre[COBROS][1] == 0.0 and r.arrastre[ANTICIPOS][1] == 0.0
+    assert r.proyectado[COBROS][1] == 5.0                          # W02 queda intacta
+    assert r.proyectado[ANTICIPOS][1] == 0.0
 
 
 def test_reprogramar_no_se_arrastra_dos_veces():

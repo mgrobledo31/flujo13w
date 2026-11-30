@@ -117,6 +117,7 @@ def verificar_13w(wb, rep) -> list[str]:
 def main(ruta: str) -> int:
     wb = carga_excel.abrir(ruta)
     ins = carga_excel.cargar(ruta)
+    ins.parametros.regla_cobro_mayor = "excel"   # comparar con la regla que tiene el libro
     rep = calcular(ins)
     difs = verificar_movimientos(wb, rep.movimientos) + verificar_13w(wb, rep)
     print(f"Movimientos calculados: {len(rep.movimientos)}  |  Ancla W01: {ins.parametros.ancla:%d/%m/%Y}")

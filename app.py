@@ -12,7 +12,7 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
-from motor import carga_excel
+from motor import carga_bc, carga_excel
 from motor.excel import lunes
 from motor.presentacion import a_excel, filas, numero
 from motor.reporte13w import calcular
@@ -48,7 +48,7 @@ table.t13w td.vacio {color: #9aa4b2;}
 @st.cache_data(show_spinner="Leyendo el libro…")
 def leer_modelo(contenido: bytes):
     wb = carga_excel.abrir(io.BytesIO(contenido))
-    return carga_excel.Insumos(
+    return carga_bc.catalogo_desde_libro(wb), carga_excel.Insumos(
         parametros=carga_excel.parametros(wb), outflows=carga_excel.outflows(wb),
         inflows=carga_excel.inflows(wb), seguimiento=carga_excel.seguimiento(wb),
         planilla=carga_excel.planilla(wb), bancos=carga_excel.bancos(wb), leasing=carga_excel.leasing(wb),
@@ -56,16 +56,20 @@ def leer_modelo(contenido: bytes):
 
 
 @st.cache_data(show_spinner="Leyendo el reporte del ERP…")
-def leer_erp(contenido: bytes, tipo: str):
+def leer_erp(contenido: bytes, tipo: str, tipos_cambio: dict, catalogo: dict):
+    """Devuelve (filas, errores, info_bc). Reconoce el reporte de Business Central por su hoja de datos."""
     wb = carga_excel.abrir(io.BytesIO(contenido))
+    if tipo == "out" and carga_bc.es_reporte_bc(wb):
+        r = carga_bc.leer_cxp(wb, tipos_cambio, catalogo)
+        return (r.filas or None), r.errores, r
     nombre = "OUTFLOWS" if tipo == "out" else carga_excel.HOJA_IN
     ws = wb[nombre] if nombre in wb.sheetnames else wb.worksheets[0]
     esperadas = carga_excel.COLUMNAS_OUTFLOWS if tipo == "out" else carga_excel.COLUMNAS_INFLOWS
     errores = carga_excel.validar_encabezados(ws, esperadas)
     if errores:
-        return None, errores
+        return None, errores, None
     filas_ = carga_excel.outflows_de_hoja(ws) if tipo == "out" else carga_excel.inflows_de_hoja(ws)
-    return filas_, []
+    return filas_, [], None
 
 
 def tabla_html(rep) -> str:
@@ -140,7 +144,8 @@ st.sidebar.header("1. Datos")
 modelo = st.sidebar.file_uploader("Libro del modelo (13W - automatizado.xlsx)", type="xlsx",
                                   help="De aquí se toman planilla, préstamos, leasing, SEGUIMIENTO y parámetros.")
 up_out = st.sidebar.file_uploader("Cuentas por pagar del ERP (opcional)", type="xlsx",
-                                  help="Mismo formato que la hoja OUTFLOWS. Si no lo subes, se usa la hoja del libro.")
+                                  help="Reporte 'Antigüedad de pagos (Excel)' de Business Central, o el mismo formato "
+                                       "que la hoja OUTFLOWS. Si no lo subes, se usa la hoja del libro.")
 up_in = st.sidebar.file_uploader("Cartera de clientes del ERP (opcional)", type="xlsx",
                                  help="Mismo formato que la hoja INFLOWS. Si no lo subes, se usa la hoja del libro.")
 
@@ -151,17 +156,22 @@ if modelo is None:
     st.info("Sube el libro del modelo en la barra de la izquierda para ver el reporte.")
     st.stop()
 
-ins = leer_modelo(modelo.getvalue())
+catalogo, ins = leer_modelo(modelo.getvalue())
 origen_out, origen_in = "hoja OUTFLOWS del libro", "hoja INFLOWS del libro"
+info_bc = None
 for up, tipo in ((up_out, "out"), (up_in, "in")):
     if up is None:
         continue
-    datos, errores = leer_erp(up.getvalue(), tipo)
+    datos, errores, info = leer_erp(up.getvalue(), tipo, ins.parametros.tipos_cambio, catalogo)
     if errores:
-        st.error(f"El archivo **{up.name}** no tiene el formato esperado y no se usó:\n\n- " + "\n- ".join(errores))
+        aviso = st.warning if datos else st.error
+        aviso(f"Archivo **{up.name}**:\n\n- " + "\n- ".join(errores)
+              + ("" if datos else "\n\nNo se usó."))
+    if not datos:
         continue
     if tipo == "out":
-        ins.outflows, origen_out = datos, up.name
+        ins.outflows, info_bc = datos, info
+        origen_out = f"{up.name} (Business Central)" if info else up.name
     else:
         ins.inflows, origen_in = datos, up.name
 
@@ -188,7 +198,7 @@ k1, k2, k3, k4 = st.columns(4)
 k1.metric("Saldo inicial W01", numero(t["proyectado"]["SALDO INICIAL DE CAJA"][0]))
 k2.metric("Saldo final W13", numero(fin[-1]))
 k3.metric(f"Saldo mínimo ({rep.semanas[i_min].etiqueta})", numero(fin[i_min]),
-          delta=f"{numero(fin[i_min] - p.caja_minima / 1000)} vs caja mínima", delta_color="normal")
+          delta=f"{fin[i_min] - p.caja_minima / 1000:,.1f} vs caja mínima", delta_color="normal")
 k4.metric("Semanas en rojo / amarillo", f"{semaforo.count('ROJO')} / {semaforo.count('AMARILLO')}")
 
 tab_rep, tab_mov, tab_rev = st.tabs(["Reporte 13W", "Movimientos", "Revisión"])
@@ -251,6 +261,21 @@ with tab_rev:
         st.subheader("Documentos con error en el origen")
         st.dataframe(pd.DataFrame([{"Origen": m["Origen"], "Fila": m["Fila origen"], "Contraparte": m.get("Contraparte"),
                                     "Documento": m.get("Documento")} for m in errores]), hide_index=True)
+    if info_bc:
+        st.subheader("Cuentas por pagar de Business Central")
+        if info_bc.tipo_cambio_eur:
+            st.caption(f"EUR convertido a USD con {info_bc.tipo_cambio_eur:.4f}, último tipo de la hoja TC del reporte.")
+        if info_bc.proveedores_sin_rubro:
+            st.markdown(f"**{len(info_bc.proveedores_sin_rubro)} proveedores sin rubro** en el catálogo: sus documentos "
+                        "van a *(Otros OUTFLOWS / sin clasificar)*.")
+            st.dataframe(pd.DataFrame(sorted(info_bc.proveedores_sin_rubro.items(), key=lambda x: -x[1]),
+                                      columns=["Proveedor", "Saldo pendiente (USD)"]), hide_index=True,
+                         column_config={"Saldo pendiente (USD)": st.column_config.NumberColumn(format="%,.2f")})
+        if info_bc.saldos_a_favor:
+            st.markdown(f"**{len(info_bc.saldos_a_favor)} saldos a favor** (pagos o anticipos sin aplicar): "
+                        "restan a los pagos proyectados. Revisa si se van a aplicar a facturas pendientes.")
+            st.dataframe(pd.DataFrame(info_bc.saldos_a_favor), hide_index=True,
+                         column_config={"USD": st.column_config.NumberColumn(format="%,.2f")})
     if len(sin_clasif):
         st.subheader("Movimientos sin rubro")
         st.dataframe(sin_clasif, hide_index=True, width="stretch")

@@ -54,6 +54,12 @@ FILAS_NETO = [
 ]
 TODAS = FILAS_IN + FILAS_OUT + FILAS_NETO
 
+# Rubros de cobro a clientes: si se cobra más de lo proyectado, el excedente se
+# presenta como anticipo (regla "anticipo" de Parametros.regla_cobro_mayor).
+RUBROS_COBRO = {"Cobros clientes (Fc emitidas)", "Cobros en factoraje", "Cobro clientes en producción",
+                "Cobro clientes con Potenciales PO", "Producción pendiente de despacho"}
+RUBRO_ANTICIPOS = "Antic/Fact. clientes"
+
 
 @dataclass
 class Semana:
@@ -155,18 +161,28 @@ def calcular(ins: Insumos) -> Reporte:
         return signo * _sumar(movs, "Monto a reprogramar",
                               **ponderado(tipo, f.rubro, "Semana 13W proyección", s.etiqueta)) / 1000
 
-    proy, re, arr = {}, {}, {}
-    for f in TODAS:
-        proy[f.rubro], re[f.rubro], arr[f.rubro] = [], [], []
-        for i, s in enumerate(semanas):
-            r = real(f, s)
+    regla_anticipo = igual(p.regla_cobro_mayor, "anticipo")
+    proy = {f.rubro: [] for f in TODAS}
+    re = {f.rubro: [] for f in TODAS}
+    arr = {f.rubro: [] for f in TODAS}
+    for i, s in enumerate(semanas):
+        excedente = 0.0   # cobros por encima de lo proyectado en la semana
+        for f in TODAS:
             if i == 0 or not semanas[i - 1].cerrada:
                 a = 0.0
             else:
-                prev = semanas[i - 1]
-                a = proy[f.rubro][i - 1] - re[f.rubro][i - 1] - reprogramado(f, prev)
+                a = proy[f.rubro][i - 1] - re[f.rubro][i - 1] - reprogramado(f, semanas[i - 1])
+                if regla_anticipo and (f.rubro in RUBROS_COBRO or f.rubro == RUBRO_ANTICIPOS):
+                    a = max(a, 0.0)   # lo cobrado de más no se descuenta de la semana siguiente
+            pr = base(f, s) + a
+            r = real(f, s)
+            if regla_anticipo and f.rubro in RUBROS_COBRO and r > max(pr, 0.0):
+                excedente += r - max(pr, 0.0)
+                r = max(pr, 0.0)
+            if regla_anticipo and f.rubro == RUBRO_ANTICIPOS:
+                r += excedente
             arr[f.rubro].append(a)
-            proy[f.rubro].append(base(f, s) + a)
+            proy[f.rubro].append(pr)
             re[f.rubro].append(r)
 
     rep = Reporte(semanas, proy, re, arr, movimientos=movs)

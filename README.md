@@ -30,6 +30,19 @@ el archivo se rechaza y se dice qué columna está mal). Muestra el 13W, la
 gráfica de saldo contra caja mínima, los movimientos con filtros, una pestaña
 de revisión y la descarga del reporte en Excel.
 
+Para cuentas por pagar acepta directamente el reporte de Business Central
+"Antigüedad de pagos (Excel)" (`motor/carga_bc.py`): convierte el saldo
+pendiente a USD, asigna el rubro con el catálogo de proveedores del libro
+(hoja "Base Proveedores (2)") y lista en Revisión los proveedores sin rubro y
+los saldos a favor (pagos o anticipos sin aplicar). BC no trae la fecha de pago
+programada, así que se usa el vencimiento hasta que Tesorería capture otra.
+
+Regla de cobro de más (definida por Tesorería): si en una semana se cobra más
+de lo proyectado en un rubro de clientes, el excedente se presenta en
+"Antic/Fact. clientes" y no se descuenta de la semana siguiente. El libro
+actual arrastra esa diferencia como negativa; `verificar.py` compara con la
+regla del libro.
+
 En la web, Real y Variación quedan en blanco (·) en las semanas que todavía no
 tienen reales; el Excel ahí muestra ceros.
 

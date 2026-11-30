@@ -24,6 +24,11 @@ class Parametros:
     tipos_cambio: dict[str, float] = field(default_factory=lambda: {"USD": 1.0})
     prob_por_rubro: dict[str, float] = field(default_factory=dict)
     n_semanas: int = 13
+    # Cobro mayor a lo proyectado en un rubro de clientes:
+    #   "anticipo": el excedente se presenta en "Antic/Fact. clientes" y no se descuenta
+    #               de la semana siguiente (regla definida por Tesorería).
+    #   "excel":    como el libro actual, la variación negativa se arrastra a la semana siguiente.
+    regla_cobro_mayor: str = "anticipo"
 
 
 @dataclass
