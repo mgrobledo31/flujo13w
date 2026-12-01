@@ -29,6 +29,10 @@ class Parametros:
     #               de la semana siguiente (regla definida por Tesorería).
     #   "excel":    como el libro actual, la variación negativa se arrastra a la semana siguiente.
     regla_cobro_mayor: str = "anticipo"
+    # Facturas de proveedor sin fecha de pago programada:
+    #   "excluir":     no entran al 13W hasta que Tesorería las programe.
+    #   "vencimiento": se proyectan en su fecha de vencimiento.
+    cxp_sin_programar: str = "excluir"
 
 
 @dataclass
@@ -150,6 +154,13 @@ class Leasing:
 
 
 @dataclass
+class PagoProgramado:
+    """Decisión de Tesorería sobre una factura de proveedor."""
+    fecha: dt.date            # día en que se pagará (normalmente el lunes de la semana elegida)
+    monto: float | None = None   # USD; None = el saldo completo
+
+
+@dataclass
 class Insumos:
     parametros: Parametros
     outflows: list[FilaOutflow]
@@ -160,3 +171,5 @@ class Insumos:
     leasing: Leasing | None = None
     # Forzar "¿Semana cerrada?" de una semana: {"W01": "Sí"}; vacío = automático
     semana_cerrada_forzada: dict[str, str] = field(default_factory=dict)
+    # Programación de pagos por Clave "Outflows|Proveedor|Documento" (en minúsculas)
+    programacion_pagos: dict[str, PagoProgramado] = field(default_factory=dict)

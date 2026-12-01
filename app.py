@@ -12,8 +12,9 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
+import programacion
 from motor import carga_bc, carga_excel
-from motor.excel import lunes
+from motor.excel import etiqueta_semana, lunes
 from motor.presentacion import a_excel, filas, numero
 from motor.reporte13w import calcular
 
@@ -185,6 +186,16 @@ p.saldo_inicial = st.sidebar.number_input("Saldo inicial de caja W01 (USD)", val
                                           step=1000.0, format="%.2f")
 p.caja_minima = st.sidebar.number_input("Caja mínima (USD)", value=float(p.caja_minima), step=1000.0, format="%.2f")
 
+p.cxp_sin_programar = "excluir" if st.sidebar.radio(
+    "Facturas de proveedor sin programar", ["No se proyectan", "Se proyectan a su vencimiento"],
+    help="Solo entran al 13W las facturas que Tesorería programa en la pestaña Programación de pagos.",
+) == "No se proyectan" else "vencimiento"
+
+if "prog" not in st.session_state:
+    st.session_state.prog = programacion.cargar()
+    st.session_state.prog_version = 0
+ins.programacion_pagos = programacion.para_motor(st.session_state.prog)
+
 rep = calcular(ins)
 t = rep.totales
 fin = t["proyectado"]["SALDO FINAL DE CAJA"]
@@ -201,13 +212,146 @@ k3.metric(f"Saldo mínimo ({rep.semanas[i_min].etiqueta})", numero(fin[i_min]),
           delta=f"{fin[i_min] - p.caja_minima / 1000:,.1f} vs caja mínima", delta_color="normal")
 k4.metric("Semanas en rojo / amarillo", f"{semaforo.count('ROJO')} / {semaforo.count('AMARILLO')}")
 
-tab_rep, tab_mov, tab_rev = st.tabs(["Reporte 13W", "Movimientos", "Revisión"])
+tab_rep, tab_pag, tab_mov, tab_rev = st.tabs(["Reporte 13W", "Programación de pagos", "Movimientos", "Revisión"])
+
+cxp = [m for m in rep.movimientos if m["Origen"] == "OUT" and not m.get("_error") and m.get("ID")]
+sin_prog = [m for m in cxp if m.get("Programado") == "No"]
 
 with tab_rep:
     st.altair_chart(grafico(rep, p.caja_minima / 1000), width="stretch")
     st.html(CSS + tabla_html(rep))
+    if sin_prog and p.cxp_sin_programar == "excluir":
+        vencido = sum(m["Saldo pendiente (USD)"] for m in sin_prog if m["Semana 13W original"] == "HIST")
+        st.caption(f"No incluido en el 13W: {len(sin_prog)} facturas de proveedor sin programar por "
+                   f"USD {sum(m['Saldo pendiente (USD)'] for m in sin_prog):,.0f} "
+                   f"(USD {vencido:,.0f} ya vencido). Prográmalas en la pestaña Programación de pagos.")
     st.download_button("Descargar reporte en Excel", a_excel(rep), file_name=f"13W_{p.ancla:%Y-%m-%d}.xlsx",
                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+SIN = "Sin programar"
+PASADA = "Semana pasada (va a W01)"
+DESPUES = "Después de W13"
+opciones = [SIN] + [f"{x.etiqueta} · {x.inicio:%d/%m}" for x in rep.semanas] + [DESPUES]
+fecha_de = {f"{x.etiqueta} · {x.inicio:%d/%m}": x.inicio for x in rep.semanas}
+fecha_de[DESPUES] = rep.semanas[-1].inicio + dt.timedelta(days=7)
+
+
+def etiqueta_pago(m) -> str:
+    if m.get("Programado") != "Sí":
+        return SIN
+    clave = m["Clave"].casefold()
+    if clave in st.session_state.prog:
+        f = dt.date.fromisoformat(st.session_state.prog[clave]["fecha"])
+        e = etiqueta_semana(f, p.ancla)
+    else:
+        e = m.get("Semana 13W proyección") or ""
+    if e == "HIST":
+        return PASADA
+    if e == "FUERA":
+        return DESPUES
+    return next((o for o in opciones if o.startswith(e + " ")), SIN)
+
+
+def aplicar(cambios: dict[str, tuple]) -> None:
+    """cambios: clave -> (movimiento, opción elegida, monto o None)."""
+    for clave, (m, opcion, monto) in cambios.items():
+        if opcion == SIN:
+            st.session_state.prog.pop(clave, None)
+        else:
+            st.session_state.prog[clave] = programacion.registro(m["Contraparte"], m["Documento"],
+                                                                 fecha_de[opcion], monto)
+    programacion.guardar(st.session_state.prog)
+    st.session_state.prog_version += 1
+    st.rerun()
+
+
+with tab_pag:
+    if not cxp:
+        st.info("No hay facturas de proveedores cargadas.")
+    else:
+        dfp = pd.DataFrame([{
+            "Clave": m["Clave"].casefold(),
+            "Proveedor": str(m["Contraparte"] or ""),
+            "Documento": str(m["Documento"] or ""),
+            "Rubro": m["Rubro efectivo"],
+            "Vencimiento": m["Fecha vencimiento"],
+            "Días vencida": max((p.ancla - m["Fecha vencimiento"]).days, 0) if m["Fecha vencimiento"] else None,
+            "Saldo (USD)": m["Saldo pendiente (USD)"],
+            "Pagar en": etiqueta_pago(m),
+            "Monto a pagar (USD)": m["Monto pronosticado (USD)"] if m.get("Programado") == "Sí" else None,
+        } for m in cxp])
+        dfp["Monto a pagar (USD)"] = pd.to_numeric(dfp["Monto a pagar (USD)"], errors="coerce").astype(float)
+        dfp["Días vencida"] = pd.to_numeric(dfp["Días vencida"], errors="coerce")
+        prog_usd = dfp["Monto a pagar (USD)"].fillna(0)
+        a1, a2, a3, a4 = st.columns(4)
+        a1.metric("Saldo por pagar (USD)", f"{dfp['Saldo (USD)'].sum():,.0f}")
+        a2.metric("Vencido (USD)", f"{dfp.loc[dfp['Días vencida'] > 0, 'Saldo (USD)'].sum():,.0f}")
+        a3.metric("Programado (USD)", f"{prog_usd.sum():,.0f}")
+        a4.metric("Facturas sin programar", f"{(dfp['Pagar en'] == SIN).sum()} de {len(dfp)}")
+
+        st.subheader("Resumen por proveedor")
+        resumen = (dfp.assign(Vencido=dfp["Saldo (USD)"].where(dfp["Días vencida"] > 0, 0), Programado=prog_usd)
+                   .groupby("Proveedor").agg(Facturas=("Documento", "count"), Saldo=("Saldo (USD)", "sum"),
+                                             Vencido=("Vencido", "sum"), Programado=("Programado", "sum"))
+                   .sort_values("Saldo", ascending=False).reset_index())
+        fmt = st.column_config.NumberColumn(format="%,.2f")
+        st.dataframe(resumen, hide_index=True, height=250, width="stretch",
+                     column_config={"Saldo": fmt, "Vencido": fmt, "Programado": fmt})
+
+        st.subheader("Facturas")
+        f1, f2, f3 = st.columns([3, 2, 2])
+        f_prov = f1.multiselect("Proveedor", resumen["Proveedor"].tolist())
+        f_rub = f2.multiselect("Rubro", sorted(dfp["Rubro"].dropna().unique()))
+        f_est = f3.selectbox("Mostrar", ["Todas", "Solo vencidas", "Solo sin programar", "Solo programadas"])
+        v = dfp
+        if f_prov:
+            v = v[v["Proveedor"].isin(f_prov)]
+        if f_rub:
+            v = v[v["Rubro"].isin(f_rub)]
+        if f_est == "Solo vencidas":
+            v = v[v["Días vencida"] > 0]
+        elif f_est == "Solo sin programar":
+            v = v[v["Pagar en"] == SIN]
+        elif f_est == "Solo programadas":
+            v = v[v["Pagar en"] != SIN]
+        v = v.sort_values(["Proveedor", "Vencimiento"]).reset_index(drop=True)
+
+        b1, b2, b3 = st.columns([2, 2, 2])
+        semana_lote = b1.selectbox("Programar las facturas mostradas en", opciones[1:], key="lote")
+        if b2.button(f"Programar {len(v)} facturas", disabled=v.empty):
+            aplicar({r.Clave: (next(m for m in cxp if m["Clave"].casefold() == r.Clave), semana_lote, None)
+                     for r in v.itertuples()})
+        if b3.button(f"Quitar programación de {len(v)} facturas", disabled=v.empty):
+            aplicar({r.Clave: (None, SIN, None) for r in v.itertuples()})
+
+        editado = st.data_editor(
+            v, key=f"editor_pagos_{st.session_state.prog_version}", hide_index=True, width="stretch",
+            column_order=["Proveedor", "Documento", "Rubro", "Vencimiento", "Días vencida", "Saldo (USD)",
+                          "Pagar en", "Monto a pagar (USD)"],
+            disabled=["Proveedor", "Documento", "Rubro", "Vencimiento", "Días vencida", "Saldo (USD)"],
+            column_config={
+                "Vencimiento": st.column_config.DateColumn(format="DD/MM/YYYY"),
+                "Saldo (USD)": fmt,
+                "Pagar en": st.column_config.SelectboxColumn(options=opciones + [PASADA], required=True),
+                "Monto a pagar (USD)": st.column_config.NumberColumn(
+                    format="%,.2f", min_value=0.0, help="Vacío = el saldo completo. Escribe un monto menor para un pago parcial."),
+            })
+        por_clave = {m["Clave"].casefold(): m for m in cxp}
+        cambios = {k: (por_clave[k], opcion, monto) for k, (opcion, monto) in programacion.cambios_del_editor(
+            v, editado, {k: m["Saldo pendiente (USD)"] for k, m in por_clave.items()},
+            SIN, PASADA, next(o for o in opciones if o.startswith("W01 "))).items()}
+        if cambios:
+            aplicar(cambios)
+
+        st.subheader("Pagos programados por semana (miles de USD)")
+        por_sem = {o: 0.0 for o in opciones[1:]}
+        for r in dfp.itertuples():
+            if r[8] in por_sem:
+                por_sem[r[8]] += (r[9] or 0) / 1000
+        st.bar_chart(pd.DataFrame({"Semana": list(por_sem), "Programado": list(por_sem.values())}),
+                     x="Semana", y="Programado", color="#1F3864", height=220)
+        st.download_button("Descargar programación en Excel", programacion.a_excel(st.session_state.prog),
+                           file_name=f"programacion_pagos_{p.ancla:%Y-%m-%d}.xlsx")
 
 movs = [m for m in rep.movimientos if not m.get("_error")]
 cols = ["ID", "Tipo", "Rubro efectivo", "Contraparte", "Documento", "Fecha esperada vigente",

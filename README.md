@@ -37,6 +37,14 @@ pendiente a USD, asigna el rubro con el catálogo de proveedores del libro
 los saldos a favor (pagos o anticipos sin aplicar). BC no trae la fecha de pago
 programada, así que se usa el vencimiento hasta que Tesorería capture otra.
 
+Programación de pagos: en la pestaña del mismo nombre Tesorería decide qué
+facturas de proveedor se pagan, en qué semana y cuánto (pago parcial). Puede
+hacerlo factura por factura o por lote (todas las facturas filtradas de uno o
+varios proveedores). Solo lo programado entra al 13W; lo no programado se
+informa debajo del reporte. Si algo programado no se paga, pasa a W01 la
+semana siguiente. La programación se guarda en `datos/programacion_pagos.json`
+(en el paso 5 pasa a la base de datos) y se puede descargar en Excel.
+
 Regla de cobro de más (definida por Tesorería): si en una semana se cobra más
 de lo proyectado en un rubro de clientes, el excedente se presenta en
 "Antic/Fact. clientes" y no se descuenta de la semana siguiente. El libro

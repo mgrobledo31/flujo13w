@@ -171,6 +171,19 @@ def construir(ins: Insumos) -> list[dict[str, Any]]:
         s = seg_idx.get(m["Clave"].casefold())
         g = (lambda attr: _v(getattr(s, attr)) if s else None)  # noqa: E731
 
+        # Programación de pagos de Tesorería: qué facturas de proveedor se pagan, cuándo y cuánto
+        m["Saldo pendiente (USD)"] = m["Monto pronosticado (USD)"]
+        if origen == "OUT":
+            prog = ins.programacion_pagos.get(m["Clave"].casefold())
+            if prog is not None:
+                nueva_erp = prog.fecha
+                if prog.monto is not None:
+                    m["Monto pronosticado (USD)"] = prog.monto
+                m["Programado"] = "Sí"
+                m["_programado_app"] = True
+            else:
+                m["Programado"] = "Sí" if nueva_erp is not None else "No"
+
         m["Monto real (USD)"] = g("monto_real")
         m["Estado"] = g("estado") or "Vigente"
         nf = g("nueva_fecha")
@@ -233,6 +246,9 @@ def construir(ins: Insumos) -> list[dict[str, Any]]:
             m["Incluir en escenario"] = "SI"
         else:
             m["Incluir en escenario"] = "SI" if pe >= p.prob_min_base else "NO"
+        if (m.get("Programado") == "No" and igual(p.cxp_sin_programar, "excluir")
+                and m["Incluir en escenario"] == "SI"):
+            m["Incluir en escenario"] = "NO"   # factura de proveedor que Tesorería no ha programado
         m["Rubro efectivo"] = None if sin_id else (
             "Cobros en factoraje" if igual(m["Factoraje"], "Sí") and igual(m["Tipo"], "Inflows") else m["Rubro"])
         if sin_id:
@@ -248,8 +264,12 @@ def construir(ins: Insumos) -> list[dict[str, Any]]:
         if sin_id:
             m["Semana 13W proyección"] = None
         else:
-            base = (m["Semana 13W vigente"] if m["Semana 13W original"] in ("HIST", "FUERA")
-                    else m["Semana 13W original"])
+            if m.get("_programado_app"):
+                # La semana que eligió Tesorería manda, venza cuando venza la factura
+                base = m["Semana 13W vigente"]
+            else:
+                base = (m["Semana 13W vigente"] if m["Semana 13W original"] in ("HIST", "FUERA")
+                        else m["Semana 13W original"])
             if (base == "HIST" and m["Fecha real"] is None
                     and not any(igual(m["Estado"], e) for e in ESTADOS_CERRADOS)):
                 base = "W01"

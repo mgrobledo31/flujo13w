@@ -6,7 +6,7 @@ Los valores esperados se calculan a mano siguiendo las fórmulas del Excel.
 """
 import datetime as dt
 
-from motor.insumos import FilaInflow, FilaOutflow, FilaSeguimiento, Insumos, Parametros
+from motor.insumos import FilaInflow, FilaOutflow, FilaSeguimiento, Insumos, PagoProgramado, Parametros
 from motor.reporte13w import calcular
 
 ANCLA = dt.date(2026, 11, 16)
@@ -24,8 +24,10 @@ def factura(fila, cliente, doc, importe, venc):
     return FilaInflow(fila, cliente, d(-60), "Factura", doc, None, None, "USD", importe, 30, venc, None)
 
 
-def pago(fila, prov, doc, monto, fecha):
-    return FilaOutflow(fila, prov, SERV, "Servicios", d(-30), None, doc, None, None, 30, fecha, None, monto, None)
+def pago(fila, prov, doc, monto, fecha, fecha_pago="vencimiento"):
+    """Factura de proveedor. Por defecto ya trae fecha de pago (= vencimiento), como el OUTFLOWS del libro."""
+    fp = fecha if fecha_pago == "vencimiento" else fecha_pago
+    return FilaOutflow(fila, prov, SERV, "Servicios", d(-30), None, doc, None, None, 30, fecha, None, monto, fp)
 
 
 def insumos(inflows=(), outflows=(), seg=()):
@@ -138,3 +140,38 @@ def test_escenario_base_excluye_probabilidad_baja():
     assert calcular(ins).proyectado[COBROS][0] == 0.0
     ins.parametros.escenario = "Forecast"
     assert calcular(ins).proyectado[COBROS][0] == 6.0
+
+
+def test_solo_se_proyectan_las_facturas_programadas():
+    # Tres facturas de proveedor sin fecha de pago (como vienen de Business Central)
+    ins = insumos(outflows=[pago(2, "Prov X", "F-1", 1_000, d(-10), fecha_pago=None),
+                            pago(3, "Prov X", "F-2", 2_000, d(3), fecha_pago=None),
+                            pago(4, "Prov Y", "F-3", 4_000, d(5), fecha_pago=None)])
+    r = calcular(ins)
+    assert all(m["Programado"] == "No" for m in r.movimientos)
+    assert r.totales["proyectado"]["TOTAL OUTFLOWS"] == [0.0] * 13
+
+    # Tesorería programa F-1 (vencida) para W02 completa y F-3 para W03 con pago parcial
+    ins.programacion_pagos = {
+        "outflows|prov x|f-1": PagoProgramado(d(7)),
+        "outflows|prov y|f-3": PagoProgramado(d(14), 1_500),
+    }
+    r = calcular(ins)
+    assert r.proyectado[SERV][:4] == [0.0, -1.0, -1.5, 0.0]
+    f3 = r.movimientos[2]
+    assert f3["Saldo pendiente (USD)"] == 4_000 and f3["Monto pronosticado (USD)"] == 1_500
+
+
+def test_pago_programado_que_no_se_hizo_pasa_a_w01():
+    # Programada para la semana pasada y sin real registrado: se arrastra a W01
+    ins = insumos(outflows=[pago(2, "Prov X", "F-1", 1_000, d(-20), fecha_pago=None)])
+    ins.programacion_pagos = {"outflows|prov x|f-1": PagoProgramado(d(-7))}
+    r = calcular(ins)
+    assert r.movimientos[0]["Semana 13W proyección"] == "W01"
+    assert r.proyectado[SERV][0] == -1.0
+
+
+def test_sin_programar_al_vencimiento():
+    ins = insumos(outflows=[pago(2, "Prov X", "F-1", 1_000, d(3), fecha_pago=None)])
+    ins.parametros.cxp_sin_programar = "vencimiento"
+    assert calcular(ins).proyectado[SERV][0] == -1.0
